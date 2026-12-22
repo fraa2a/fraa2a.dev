@@ -1,9 +1,32 @@
-<script>
+<script lang="ts">
   import { onMount } from 'svelte'
+  import { ScrollTrigger } from 'gsap/ScrollTrigger'
   import { profile, tools, projects, sites } from './lib/data.ts'
   import Contributions from './lib/Contributions.svelte'
+  import Backdrop from './lib/Backdrop.svelte'
+  import Split from './lib/Split.svelte'
+  import type { Day } from './lib/days.ts'
+  import { shouldPlayIntro } from './lib/intro.ts'
+  import { startMotion } from './lib/motion.ts'
+  import type { Pick, Sky } from './lib/sky/sky.ts'
 
   let overcharged = $state(false)
+  let pick: Pick = $state(null)
+  let root: HTMLElement
+  let live: HTMLCanvasElement
+  let screen: HTMLElement | undefined = $state()
+  const sections = ['about', 'tools', 'contributions', 'projects', 'web']
+  // decided before the first render, so the page never flashes behind the intro
+  let intro = $state(shouldPlayIntro())
+  document.documentElement.classList.toggle('intro', intro)
+  let sky: Sky | null = null
+  let days: (Day | null)[] = []
+
+  function showDays(next: (Day | null)[]) {
+    days = next
+    // the landscape section changes height once it has data
+    sky?.setDays(days).then(() => ScrollTrigger.refresh())
+  }
 
   function stopOvercharge() {
     overcharged = false
@@ -21,23 +44,17 @@
       'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a',
     ]
     let position = 0
-    let revealObserver
+    const stopMotion = startMotion(root, live, {
+      screen: screen ?? null,
+      onLand: () => (intro = false),
+      onPick: (next) => (pick = next),
+      onSky: (next) => {
+        sky = next
+        if (sky && days.length) showDays(days)
+      },
+    })
 
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && 'IntersectionObserver' in window) {
-      document.documentElement.classList.add('motion-ready')
-      revealObserver = new IntersectionObserver((entries, observer) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible')
-            observer.unobserve(entry.target)
-          }
-        }
-      }, { threshold: 0.12, rootMargin: '0px 0px -5% 0px' })
-
-      document.querySelectorAll('[data-reveal]').forEach((element) => revealObserver.observe(element))
-    }
-
-    function handleKeydown(event) {
+    function handleKeydown(event: KeyboardEvent) {
       if (event.key === 'Escape' && overcharged) {
         stopOvercharge()
         return
@@ -58,67 +75,89 @@
     window.addEventListener('keydown', handleKeydown)
     return () => {
       window.removeEventListener('keydown', handleKeydown)
-      revealObserver?.disconnect()
-      document.documentElement.classList.remove('motion-ready')
-      document.documentElement.classList.remove('overcharged')
+      stopMotion()
+      document.documentElement.classList.remove('overcharged', 'intro')
     }
   })
 </script>
 
-<div class="page" id="home">
+<Backdrop />
+<canvas class="sky-canvas" bind:this={live} aria-hidden="true"></canvas>
+
+<div class="page" id="home" bind:this={root}>
+  <a class="skip" href="#about">Skip to content</a>
+
+  <header class="nav">
+    <a class="brand" href="#home" aria-label="{profile.name}, back to top">
+      {#each [...profile.name] as char}<span class="slot" aria-hidden="true">{char}</span>{/each}
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      {#each sections as section}
+        <a href="#{section}">
+          <span class="sr-only">{section}</span><span aria-hidden="true">{#each [...section] as char}<span class="gl">{char}</span>{/each}</span>
+        </a>
+      {/each}
+      <span class="indicator" aria-hidden="true"></span>
+    </nav>
+  </header>
+
   <main>
-    <section class="intro" aria-labelledby="name">
-      <aside class="side" data-reveal>
-        <div class="who">
-          <img class="avatar" src="/avatar.jpg" alt="Portrait of {profile.name}" width="240" height="240" />
-          <p class="label role">{profile.role}</p>
-        </div>
+    <h1 class="sr-only">{profile.name}</h1>
+
+    <section class="about" id="about" tabindex="-1" aria-label="About">
+      <div class="side">
+        <img class="avatar" data-slot="avatar" src="/avatar.jpg" alt="Portrait of {profile.name}" width="300" height="300" />
         <ul class="info">
           <li><span class="ico ico-github" aria-hidden="true"></span><a href={profile.github} target="_blank" rel="noreferrer">@{profile.handle}</a></li>
           <li><span class="ico ico-location" aria-hidden="true"></span>{profile.location}</li>
           <li><span class="ico ico-mail" aria-hidden="true"></span><a href="mailto:{profile.email}">{profile.email}</a></li>
           <li><span class="ico ico-discord" aria-hidden="true"></span><span><span class="sr-only">Discord: </span>@{profile.handle}</span></li>
         </ul>
-      </aside>
+      </div>
 
-      <div class="lead" data-reveal style="--reveal-delay: 80ms">
-        <h1 id="name">{profile.name}</h1>
-        <div class="bio">
-          {#each profile.bio as paragraph}
-            <p>{paragraph}</p>
-          {/each}
-        </div>
-        <Contributions handle={profile.handle} fallback={profile.contributions} />
+      <div class="bio">
+        {#each profile.bio as paragraph}
+          <p>{paragraph}</p>
+        {/each}
       </div>
     </section>
 
-    <section class="block" aria-labelledby="tools-title">
-      <h2 class="label" id="tools-title" data-reveal>Tools</h2>
+    <section class="block" id="tools" tabindex="-1" aria-labelledby="tools-title" data-slot="tool-section">
+      <h2 class="title" id="tools-title"><Split text="tools" /></h2>
       {#each tools as row}
-        <ul class="tools" data-reveal>
+        <ul class="tools">
           {#each row as tool}
-            <li style={`--tool-color: ${tool.color}; --icon: url(/icons/tools/${tool.icon}.svg)`}>
-              <span class="tool-ico" aria-hidden="true"></span>{tool.name}
+            <li data-hover style={`--tool-color: ${tool.color}; --icon: url(/icons/tools/${tool.icon}.svg)`}>
+              <span class="tool-ico" aria-hidden="true" data-slot="tool" data-icon="/icons/tools/{tool.icon}.svg" data-color={tool.color}></span>
+              <span class="tool-name">{tool.name}</span>
             </li>
           {/each}
         </ul>
       {/each}
     </section>
 
-    <section class="block" aria-labelledby="projects-title">
-      <h2 class="label" id="projects-title" data-reveal>Projects</h2>
+    <Contributions
+      handle={profile.handle}
+      fallback={profile.contributions}
+      {pick}
+      ondays={showDays}
+      oncursor={(index) => sky?.setCursor(index)}
+    />
+
+    <section class="block" id="projects" tabindex="-1" aria-labelledby="projects-title" data-section="projects">
+      <h2 class="title" id="projects-title" data-slot="title"><Split text="projects" /></h2>
       <ul class="projects">
-        {#each projects as project, index (project.name)}
-          <li data-reveal style={`--reveal-delay: ${index * 70}ms`}>
+        {#each projects as project (project.name)}
+          <li>
             {#if project.href}
               <a class="project" href={project.href} target="_blank" rel="noreferrer">
                 <span class="project-name">{project.name}</span>
-                <span class="project-description">{project.description}</span>
+                <span class="project-description" data-reveal>{project.description}</span>
               </a>
             {:else}
               <div class="project">
-                <span class="project-name">{project.name}<span class="tag">private</span></span>
-                <span class="project-description">{project.description}</span>
+                <span class="project-name">{project.name}</span>
+                <span class="project-description" data-reveal>{project.description}<span class="tag">private</span></span>
               </div>
             {/if}
           </li>
@@ -126,19 +165,21 @@
       </ul>
     </section>
 
-    <section class="block" aria-labelledby="web-title">
-      <h2 class="label" id="web-title" data-reveal>Web</h2>
+    <section class="block" id="web" tabindex="-1" aria-labelledby="web-title" data-section="web">
+      <h2 class="title" id="web-title" data-slot="title"><Split text="web" /></h2>
       <ul class="projects">
-        {#each sites as site, index (site.name)}
-          <li data-reveal style={`--reveal-delay: ${index * 70}ms`}>
+        {#each sites as site (site.name)}
+          <li>
             <a class="project" href={site.href} target="_blank" rel="noreferrer">
               <span class="project-name">{site.name}</span>
-              <span class="project-description">{site.description}<span class="domain">{new URL(site.href).hostname.replace(/^www\./, '')}</span></span>
+              <span class="project-description" data-reveal>{site.description}<span class="domain">{new URL(site.href).hostname.replace(/^www\./, '')}</span></span>
             </a>
           </li>
         {/each}
       </ul>
     </section>
+
+    <div class="mark"><span data-slot="mark">@{profile.handle}</span></div>
   </main>
 
   <footer class="footer">
@@ -146,6 +187,21 @@
     <a href={profile.github} target="_blank" rel="noreferrer">github.com/{profile.handle}</a>
   </footer>
 </div>
+
+{#if intro}
+  <div class="intro-screen" bind:this={screen}>
+    <div class="mega" aria-hidden="true">
+      <span class="letters">
+        {#each [...profile.name] as char}<span class="ch"><span class="gl">{char}</span></span>{/each}<span class="ch ch-caret"><span class="gl"></span></span>
+      </span>
+    </div>
+    <div class="intro-foot">
+      <p>@{profile.handle}</p>
+      <p>{profile.location}</p>
+      <button class="cue" type="button">scroll</button>
+    </div>
+  </div>
+{/if}
 
 {#if overcharged}
   <div class="overcharge-toast" role="status" aria-live="polite">

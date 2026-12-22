@@ -8,8 +8,13 @@ A personal portfolio for Francesco, with a restrained dark interface, subtle tra
 * TypeScript
 * Vite
 * CSS
+* GSAP, ScrollTrigger and Lenis
 
-Space Grotesk provides the headings and Inconsolata the monospaced text through Google Fonts.
+Geist and JetBrains Mono come from Google Fonts.
+
+## The page
+
+Once per browser session the page opens on the giant name, which flies into the top bar on the first wheel, touch, key or click. Behind everything, words taken from `src/lib/data.ts` drift on a canvas. Particles (plain WebGL, `src/lib/sky/`) form the tool icons and the closing handle, and turn the last year of GitHub contributions into a 3D landscape. Scroll is smoothed with Lenis and drives the landscape through GSAP ScrollTrigger, on one ticker. With reduced motion the page is static; without WebGL or with reduced motion it shows the flat contribution graph.
 
 ## Development
 
