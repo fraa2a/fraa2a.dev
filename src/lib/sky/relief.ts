@@ -100,7 +100,6 @@ export function makeView(p: number, portrait: boolean, weeks: number, box: DOMRe
 }
 
 // Height of one column at scroll progress `p`: a wave from the oldest week to the newest.
-// The shaders in gl.ts repeat this and `raw`.
 export function heightAt(c: Pick<Column, 'week' | 'height'>, p: number, weeks: number) {
   const start = 0.2 + (c.week / weeks) * 0.3
   const t = clamp((p - start) / 0.24)
@@ -108,6 +107,31 @@ export function heightAt(c: Pick<Column, 'week' | 'height'>, p: number, weeks: n
   const u = t - 1
   return 0.08 + (c.height - 0.08) * (1 + 2.4 * u * u * u + 1.4 * u * u)
 }
+
+// `heightAt` and `project` for the shaders: keep them in step
+export const SCENE = `
+uniform vec2 screen;
+uniform float rise, weeks;
+uniform vec4 cam; // sin and cos of the yaw, then of the pitch
+uniform vec3 fit;
+
+float tall(float height, float week) {
+  float k = clamp((rise - 0.2 - week / weeks * 0.3) / 0.24, 0.0, 1.0) - 1.0;
+  return 0.08 + (height - 0.08) * (1.0 + 2.4 * k * k * k + 1.4 * k * k);
+}
+
+// screen x, y and clip depth
+vec3 project(vec3 at) {
+  float x = at.x * cam.y - at.z * cam.x;
+  float z = at.x * cam.x + at.z * cam.y;
+  float depth = z * cam.w + at.y * cam.z;
+  float scale = ${CAMERA.toFixed(1)} / (${CAMERA.toFixed(1)} - depth) * fit.z;
+  return vec3(fit.xy + vec2(x, z * cam.z - at.y * cam.w) * scale, -depth / 200.0);
+}
+
+vec4 toClip(vec3 at) {
+  return vec4(at.x / screen.x * 2.0 - 1.0, 1.0 - at.y / screen.y * 2.0, at.z, 1.0);
+}`
 
 const CORNERS: [number, number][] = [[-HALF, -HALF], [HALF, -HALF], [HALF, HALF], [-HALF, HALF]]
 

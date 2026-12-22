@@ -2,18 +2,17 @@
 // the next. Targets are read from the DOM ([data-slot]), so shapes stay glued to the layout while
 // scrolling. Scroll chooses the shape; what is drawn chases that choice at a limited speed.
 import gsap from 'gsap'
-import type { Day } from '../days.ts'
-import { Batch, createRenderer } from './gl.ts'
-import { buildColumns, buildMesh, heightAt, makeView, project, type Column, type RGB, type View } from './relief.ts'
-import { loadIcon, loadPhoto, random, sampleIcon, samplePhoto, sampleText, type Point } from './shapes.ts'
-
-type Kind = 'photo' | 'tools' | 'relief' | 'title' | 'mark'
+import { findMonths, type Day } from '../days.ts'
+import { createRenderer, type Scene } from './gl.ts'
+import { buildColumns, buildMesh, heightAt, makeView, project, type Column, type RGB } from './relief.ts'
+import { loadIcon, random, sampleIcon, samplePhoto, sampleText, type Point, type Sample } from './shapes.ts'
+import { createMonths } from './months.ts'
+import { DOT, type Kind } from './swarm.ts'
 
 const WHITE: RGB = [0.95, 0.95, 0.95]
 const GREY: RGB = [0.68, 0.68, 0.68]
 const ACCENT: RGB = [0.64, 0.706, 1]
 const BG: RGB = [0.039, 0.039, 0.039]
-const SPECTRUM: RGB[] = [[1, 0.09, 0.27], [1, 0.57, 0], [0.95, 1, 0], [0, 1, 0.62], [0, 0.78, 1], [0.48, 0.3, 1]]
 
 // shapes per second: one morph never takes less than about 0.65s
 const SPEED = 1.55
@@ -24,100 +23,82 @@ const FLIGHT = 0.75
 const FILL = 0.82
 // a surplus dot hides under its neighbour
 const HIDDEN = 0.6
+// seconds after a push by which every spring is at rest
+const REST = 2.2
 
 const clamp = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
 const smooth = (t: number) => t * t * (3 - 2 * t)
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 const wrap = (v: number, size: number) => ((v % size) + size) % size
-// a table lookup: several thousand dots ask for two waves each, every frame
-const WAVE = Float32Array.from({ length: 1024 }, (_, i) => Math.sin((i / 1024) * Math.PI * 2))
-const sine = (v: number) => WAVE[(v * (1024 / (Math.PI * 2))) & 1023]
-const cosine = (v: number) => sine(v + Math.PI / 2)
 const hex = (color: string): RGB => [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) / 255) as RGB
 
 const LEVELS: RGB[] = [[0.105, 0.105, 0.105], mix(BG, ACCENT, 0.3), mix(BG, ACCENT, 0.52), mix(BG, ACCENT, 0.76), ACCENT]
 
-// What each dot is in one formation. `x`, `y` are page coordinates, or the place on a column's top for
-// the relief. `group` is an icon or column index.
-type Formation = {
-  kind: Kind
-  from: number
-  to: number
-  x: Float32Array
-  y: Float32Array
-  group: Int16Array
-  tone: Uint8Array
-  size: Float32Array
-  rgb: Float32Array | null
-}
+// A shape, and the stretch of scroll where it stays whole. `dots` is laid out as swarm.ts describes.
+type Formation = { kind: Kind; from: number; to: number; dots: Float32Array }
 
-type Target = Point & { group?: number; tone?: number }
+type Target = Point & { group?: number }
 
 export type Pick = { day: Day; x: number; y: number } | null
 
-export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: (pick: Pick) => void) {
-  const renderer = createRenderer(canvas)
-  if (!renderer) return null
+export type SkyHooks = {
+  onPick: (pick: Pick) => void
+  /** The first dots are on the canvas. */
+  onDraw: () => void
+  /** The GPU refused the shaders: nothing will be drawn. */
+  onFail: () => void
+}
 
+/** Null without WebGL2. */
+export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, { onPick, onDraw, onFail }: SkyHooks) {
   const small = window.matchMedia('(max-width: 800px), (pointer: coarse)').matches
   const N = small ? 7000 : 15000
 
   const rand = random(2026)
   const delay = new Float32Array(N)
   const phase = new Float32Array(N)
-  const offX = new Float32Array(N)
-  const offY = new Float32Array(N)
-  const velX = new Float32Array(N)
-  const velY = new Float32Array(N)
   for (let i = 0; i < N; i++) {
     delay[i] = rand()
     phase[i] = rand() * Math.PI * 2
   }
 
-  // Every dot as last drawn, before the pointer's push, and as it was when a flight began.
-  const createState = () => ({
-    x: new Float32Array(N),
-    y: new Float32Array(N),
-    r: new Float32Array(N),
-    g: new Float32Array(N),
-    b: new Float32Array(N),
-    a: new Float32Array(N),
-    s: new Float32Array(N),
-  })
-  const drawn = createState()
-  const held = createState()
+  const find = (slot: string) => root.querySelector<HTMLElement>(`[data-slot="${slot}"]`)
+  const findAll = (slot: string) => [...root.querySelectorAll<HTMLElement>(`[data-slot="${slot}"]`)]
 
-  const swarm = new Batch(N)
+  const toolEls = findAll('tool')
+  const toolColors = toolEls.map((el) => hex(el.dataset.color!))
+  const toolGlow = new Float32Array(Math.max(1, toolEls.length))
+
+  const renderer = createRenderer(canvas, delay, phase, toolEls.length)
+  if (!renderer) return null
 
   let width = 0
   let height = 0
   let formations: Formation[] = []
+  // the drawings of this layout, already turned into dots: new days only move them
+  const samples = new Map<string, Sample>()
   let year: ReturnType<typeof buildColumns> | null = null
-  let toolEls: HTMLElement[] = []
-  let toolColors: RGB[] = []
-  let toolGlow: number[] = []
   let photo: HTMLImageElement | null = null
   let photoAlpha = 1
   let stageEl: HTMLElement | null = null
-  let labels: HTMLElement[] = []
-  let heights = new Float32Array(400)
-  // the dots on each column, lighter than the column itself
-  let grain: RGB[] = []
+  let monthNames: ReturnType<typeof findMonths> = []
+  let months: ReturnType<typeof createMonths> | null = null
   let hoverTool = -1
   let selected: Column | null = null
   let cursor = -1
   let version = 0
   let started = false
+  let drawn = false
   let dead = false
 
   // where the drawn swarm is between shapes: 1.5 is half way from the second to the third
-  // dots still away from home after a push
-  let stirred = false
   let at = -1
   let speed = 0
   let lastScroll = 0
   let flight: { p: number; faces: number; photo: number } | null = null
   let faces = 0
+  // the springs still move until then
+  let stirred = 0
 
   const pointer = { x: -9999, y: -9999, active: false }
   let press: { x: number; y: number } | null = null
@@ -126,29 +107,14 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
   const look = { x: 0, y: 0 }
   const state = { relief: 0 }
 
-  const find = (slot: string) => root.querySelector<HTMLElement>(`[data-slot="${slot}"]`)
-  const findAll = (slot: string) => [...root.querySelectorAll<HTMLElement>(`[data-slot="${slot}"]`)]
-
-  const createFormation = (kind: Kind, from: number, to: number): Formation => ({
-    kind,
-    from,
-    to,
-    x: new Float32Array(N),
-    y: new Float32Array(N),
-    group: new Int16Array(N),
-    tone: new Uint8Array(N),
-    size: new Float32Array(N),
-    rgb: kind === 'photo' ? new Float32Array(N * 3) : null,
-  })
-
   // Spreads `points` over all dots, keeping left-to-right order so morphs stay coherent.
-  function assign(kind: Kind, points: Target[], from: number, to: number, size: number): Formation {
+  function assign(kind: Kind, points: Target[], from: number, to: number, size: number, color: (point: Target) => RGB): Formation {
     // the same layout always gives the same dot the same place
     const jitter = random(points.length)
     const order = points
       .map((p) => ({ p, key: p.x + (jitter() - 0.5) * width * 0.16 }))
       .sort((a, b) => a.key - b.key)
-    const f = createFormation(kind, from, to)
+    const dots = new Float32Array(N * DOT)
     const M = Math.min(order.length, N)
     let prev = -1
     for (let i = 0; i < N && M; i++) {
@@ -156,34 +122,41 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
       const stacked = j === prev
       prev = j
       const { p } = order[Math.floor((j * order.length) / M)]
-      f.x[i] = p.x
-      f.y[i] = p.y
-      f.group[i] = p.group ?? 0
-      f.tone[i] = p.tone ?? 0
-      f.size[i] = size * p.size * (stacked ? HIDDEN : 1)
-      f.rgb?.set([p.r, p.g, p.b], i * 3)
+      dots.set([p.x, p.y, p.group ?? 0, 0, ...color(p), 1, size * p.size * (stacked ? HIDDEN : 1)], i * DOT)
     }
-    return f
+    return { kind, from, to, dots }
   }
 
-  function assignRelief(from: number, to: number): Formation {
+  function assignRelief({ columns }: NonNullable<typeof year>, from: number, to: number): Formation {
     // busy days get more grain than quiet ones
-    const pool: number[] = []
-    for (const c of year!.columns) {
+    const pool: Column[] = []
+    for (const c of columns) {
       const n = c.day.count ? 3 + Math.round(c.height * 2) : 1
-      for (let k = 0; k < n; k++) pool.push(c.index)
+      for (let k = 0; k < n; k++) pool.push(c)
     }
-    const f = createFormation('relief', from, to)
+    const dots = new Float32Array(N * DOT)
     const jitter = random(pool.length)
     const size = small ? 1.5 : 1.8
     for (let i = 0; i < N; i++) {
-      const stacked = i > 0 && i % (small ? 2 : 3) === 0
-      f.group[i] = stacked ? f.group[i - 1] : pool[Math.floor((i * pool.length) / N)]
-      f.x[i] = stacked ? f.x[i - 1] : jitter() - 0.5
-      f.y[i] = stacked ? f.y[i - 1] : jitter() - 0.5
-      f.size[i] = stacked ? size * HIDDEN : size
+      const at = i * DOT
+      if (i > 0 && i % (small ? 2 : 3) === 0) {
+        dots.copyWithin(at, at - DOT, at)
+        dots[at + DOT - 1] = size * HIDDEN
+        continue
+      }
+      const c = pool[Math.floor((i * pool.length) / N)]
+      // lighter than the column itself
+      const color = c.day.count ? mix(LEVELS[c.day.level], WHITE, 0.45) : GREY
+      dots.set([c.wx + (jitter() - 0.5) * 0.72, c.wz + (jitter() - 0.5) * 0.72, c.height, c.week, ...color, c.day.count ? 0.85 : 0.22, size], at)
     }
-    return f
+    return { kind: 'relief', from, to, dots }
+  }
+
+  function sampleOnce(name: string, box: { width: number; height: number }, create: () => Sample) {
+    const key = `${name} ${box.width} ${box.height}`
+    const sample = samples.get(key) ?? create()
+    samples.set(key, sample)
+    return sample
   }
 
   async function build() {
@@ -191,8 +164,8 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     const img = find('avatar') as HTMLImageElement | null
     const [, face, icons] = await Promise.all([
       document.fonts.load('700 100px "JetBrains Mono"').catch(() => {}),
-      img ? loadPhoto(img.getAttribute('src')!).catch(() => null) : null,
-      Promise.all(findAll('tool').map((el) => loadIcon(el.dataset.icon!).catch(() => null))),
+      img?.decode().then(() => img, () => null),
+      Promise.all(toolEls.map((el) => loadIcon(el.dataset.icon!).catch(() => null))),
     ])
     if (run !== version || dead) return
 
@@ -217,13 +190,10 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     photo = img
     if (img && face) {
       const box = rectOf(img)
-      const { points, step } = samplePhoto(face, box, N)
-      next.push(assign('photo', onPage(points, box), 0, vh * 0.06, step * FILL))
+      const { points, step } = sampleOnce('photo', box, () => samplePhoto(face, box, N))
+      next.push(assign('photo', onPage(points, box), 0, vh * 0.06, step * FILL, (p) => [p.r, p.g, p.b]))
     }
 
-    toolEls = findAll('tool')
-    toolColors = toolEls.map((el) => hex(el.dataset.color!))
-    toolGlow = toolEls.map((_, i) => toolGlow[i] ?? 0)
     const toolSection = find('tool-section')
     if (toolEls.length && toolSection) {
       const points: Target[] = []
@@ -234,42 +204,46 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
         // small phone icons are drawn a little past their box, to stay recognisable
         const side = Math.min(box.width, box.height)
         const size = side < 56 ? side * 1.22 : side
-        const s = sampleIcon(icon, box, size, Math.floor(N / toolEls.length), size < 80 ? grain.smallIcon : grain.icon)
+        const s = sampleOnce(toolEls[i].dataset.icon!, box, () => sampleIcon(icon, box, size, Math.floor(N / toolEls.length), size < 80 ? grain.smallIcon : grain.icon))
         step = s.step
         for (const p of onPage(s.points, box)) points.push({ ...p, group: i })
       })
       const top = rectOf(toolSection).top
       // formed while the whole grid is on screen
-      next.push(assign('tools', points, Math.max(vh * 0.3, top - vh * 0.3), top + vh * 0.12, step * FILL))
+      next.push(assign('tools', points, Math.max(vh * 0.3, top - vh * 0.3), top + vh * 0.12, step * FILL, (p) => toolColors[p.group!]))
     }
 
     stageEl = find('relief')
-    labels = [...root.querySelectorAll<HTMLElement>('[data-week]')]
+    const monthsEl = find('months') as HTMLCanvasElement | null
+    months = monthsEl && createMonths(monthsEl)
     const section = find('relief-section')
     if (section && stageEl && year) {
       const box = rectOf(section)
-      next.push(assignRelief(box.top, box.top + box.height - vh))
+      next.push(assignRelief(year, box.top, box.top + box.height - vh))
       renderer!.setColumns(buildMesh(year.columns, (c) => ({ face: LEVELS[c.day.level], edge: mix(LEVELS[c.day.level], WHITE, 0.4) })))
     }
 
-    const accented = (points: Point[]) => {
-      const pick = random(points.length + 1)
-      return points.map((p) => ({ ...p, tone: pick() < 0.16 ? 1 : 0 }))
+    // some dots of the giant words take the accent
+    const accented = (points: Point[]): Target[] => {
+      const chance = random(points.length + 1)
+      return points.map((p) => ({ ...p, group: chance() < 0.16 ? 1 : 0 }))
     }
+    const textColor = (p: Target) => (p.group ? ACCENT : WHITE)
     for (const el of findAll('title')) {
       const box = rectOf(el)
       const text = el.querySelector('[aria-hidden]')!.textContent!.trim()
-      const { points, step } = sampleText(text, el, N, grain.word, false)
+      const { points, step } = sampleOnce(text, box, () => sampleText(text, el, N, grain.word, false))
       // still whole where the section's link lands
       const landing = rectOf(el.closest('[data-section]')!).top
-      next.push(assign('title', onPage(accented(points), box), box.top - vh * 0.5, landing + vh * 0.04, step * FILL))
+      next.push(assign('text', onPage(accented(points), box), box.top - vh * 0.5, landing + vh * 0.04, step * FILL, textColor))
     }
 
     const mark = find('mark')
     if (mark) {
       const box = rectOf(mark)
-      const { points, step } = sampleText(mark.textContent!.trim(), mark, N, grain.word, true)
-      next.push(assign('mark', onPage(accented(points), box), Math.min(box.top - vh * 0.65, max - 4), max + vh, step * FILL))
+      const text = mark.textContent!.trim()
+      const { points, step } = sampleOnce(text, box, () => sampleText(text, mark, N, grain.word, true))
+      next.push(assign('text', onPage(accented(points), box), Math.min(box.top - vh * 0.65, max - 4), max + vh, step * FILL, textColor))
     }
 
     // hold ranges never touch, so every transition has a direction and some scroll of its own
@@ -281,26 +255,17 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
       f.to = Math.max(f.to, f.from)
     }
 
-    warm(next)
-
     // a new layout is flown to from what is on screen
     if (at >= 0) {
       hold()
       at = -1
     }
+    renderer!.setShapes(next.map((f) => f.dots))
     formations = next
   }
 
-  // Runs every shape once, so the first morph into one does not stall on code not yet optimised.
-  function warm(all: Formation[]) {
-    const view = year && stageEl ? makeView(1, false, year.weeks, stageEl.getBoundingClientRect(), 0, 0) : null
-    for (let pass = 0; pass < 2; pass++) {
-      for (const f of all) for (let i = 0; i < N; i++) place(A, f, i, f.from, 0, view)
-    }
-  }
-
   function hold() {
-    for (const key of Object.keys(drawn) as (keyof typeof drawn)[]) held[key].set(drawn[key])
+    renderer!.hold()
     flight = { p: 0, faces, photo: photoAlpha }
   }
 
@@ -339,74 +304,25 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     if ((target - at) * gap <= 0 || Math.abs(target - at) < 0.001) at = target
   }
 
-  // Screen position, colour and size of dot i in one formation. Written into `out`.
-  type Out = { x: number; y: number; z: number; r: number; g: number; b: number; a: number; s: number }
-  const A: Out = { x: 0, y: 0, z: 0, r: 0, g: 0, b: 0, a: 0, s: 0 }
-  const B: Out = { ...A }
-
-  function place(out: Out, f: Formation, i: number, scroll: number, time: number, view: View | null) {
-    const group = f.group[i]
-    let color = WHITE
-    out.z = 0
-    out.s = f.size[i]
-    out.a = 1
-    if (f.kind === 'relief') {
-      const c = year!.columns[group]
-      const p = project(view!, c.wx + f.x[i] * 0.72, heights[group] + 0.04, c.wz + f.y[i] * 0.72)
-      out.x = p.x
-      out.y = p.y
-      out.z = p.z - 0.002
-      color = grain[group]
-      out.a = c.day.count ? 0.85 : 0.22
-    } else {
-      // breathing moves neighbours together, so they never touch
-      const x = f.x[i]
-      const y = f.y[i]
-      out.x = x + sine(time * 0.9 + x * 0.05 + y * 0.08) * 0.5
-      out.y = y - scroll + cosine(time * 0.7 + x * 0.07 - y * 0.04) * 0.5
-      if (f.kind === 'photo') {
-        out.r = f.rgb![i * 3]
-        out.g = f.rgb![i * 3 + 1]
-        out.b = f.rgb![i * 3 + 2]
-        return
-      }
-      if (f.kind === 'tools') {
-        const glow = toolGlow[group]
-        color = glow > 0.01 ? mix(toolColors[group], WHITE, glow * 0.18) : toolColors[group]
-        // a hovered icon ripples
-        if (glow > 0.01) out.y += sine(time * 5 - x * 0.09) * glow * 1.6
-      } else {
-        color = f.tone[i] === 1 ? ACCENT : WHITE
-        // a slow scan line crosses the letters
-        const scan = 1 - Math.abs(x + (y % 400) * 0.35 - wrap(time * 260, width * 2.4)) / 60
-        if (scan > 0) color = mix(color, ACCENT, scan)
-      }
-    }
-    out.r = color[0]
-    out.g = color[1]
-    out.b = color[2]
-  }
-
-  function updateLabels(view: View, stage: DOMRect, visible: boolean) {
-    for (const el of labels) {
-      const week = Number(el.dataset.week)
-      const p = project(view, week - (year!.weeks - 1) / 2, 0, 5)
+  function drawMonths({ view, weeks }: Scene, stage: DOMRect, visible: boolean) {
+    const labels = monthNames.map(({ label, week }) => {
+      const p = project(view, week - (weeks - 1) / 2, 0, 5)
       const x = Math.min(stage.width - 14, Math.max(14, p.x - stage.left))
-      const transform = `translate(${Math.round(x)}px, ${Math.round(p.y - stage.top)}px) translate(-50%, -50%)`
-      const opacity = visible ? '1' : '0'
-      if (el.style.transform !== transform) el.style.transform = transform
-      if (el.style.opacity !== opacity) el.style.opacity = opacity
-    }
+      return { text: label, x: Math.round(x), y: Math.round(p.y - stage.top) }
+    })
+    months?.draw(labels, stage, visible)
   }
 
-  function pick(view: View) {
+  const topOf = ({ view, rise, weeks }: Scene, c: Column) => project(view, c.wx, heightAt(c, rise, weeks), c.wz)
+
+  function pick(scene: Scene) {
     let best: Column | null = null
-    let bestD = view.scale * 1.1
+    let bestD = scene.view.scale * 1.1
     let bx = 0
     let by = 0
     const chosen = cursor >= 0 ? year!.columns[cursor] : null
     for (const c of chosen ? [chosen] : year!.columns) {
-      const top = project(view, c.wx, heights[c.index], c.wz)
+      const top = topOf(scene, c)
       const d = chosen ? 0 : Math.hypot(top.x - pointer.x, top.y - pointer.y)
       if (d < bestD) {
         bestD = d
@@ -419,12 +335,12 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
   }
 
   // The column under a finger: anywhere on its height counts, its top a little more.
-  function tapped(view: View, x: number, y: number) {
+  function tapped(scene: Scene, x: number, y: number) {
     let best = -1
     let bestD = 24
     for (const c of year!.columns) {
-      const top = project(view, c.wx, heights[c.index], c.wz)
-      const foot = project(view, c.wx, 0, c.wz)
+      const top = topOf(scene, c)
+      const foot = project(scene.view, c.wx, 0, c.wz)
       const dx = foot.x - top.x
       const dy = foot.y - top.y
       const along = clamp(((x - top.x) * dx + (y - top.y) * dy) / (dx * dx + dy * dy || 1))
@@ -453,7 +369,9 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
 
   let time = 0
   function frame(_: number, delta: number) {
-    if (document.hidden || !started || !formations.length) return
+    if (document.hidden || dead || !started || !formations.length) return
+    if (!drawn && !renderer!.isCompiled()) return
+    if (!drawn && !renderer!.isLinked()) return onFail()
     const dt = Math.min(delta, 50) / 1000
     const step = dt * 60
     time += dt
@@ -478,18 +396,16 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     const fb = formations[to]
     // a shape left behind waits just off its place, so its dots stay with the visitor
     const near = (f: Formation) => Math.min(f.to + height * 0.5, Math.max(f.from - height * 0.5, scroll))
-    const sa = near(fa)
-    const sb = near(fb)
 
     // relief geometry, only while it is on stage
-    let view: View | null = null
+    let scene: Scene | null = null
     let stage: DOMRect | null = null
     const staged = !!year && !!stageEl && (fa.kind === 'relief' || fb.kind === 'relief' || (!!flight && flight.faces > 0))
     if (staged) {
       stage = stageEl!.getBoundingClientRect()
       const portrait = stage.width < 600 && stage.height > 240
-      view = makeView(state.relief, portrait, year!.weeks, stage, look.x, look.y)
-      for (const c of year!.columns) heights[c.index] = heightAt(c, state.relief, year!.weeks)
+      const { weeks } = year!
+      scene = { view: makeView(state.relief, portrait, weeks, stage, look.x, look.y), rise: state.relief, weeks }
     }
 
     // the columns follow their dots in and leave before them
@@ -502,11 +418,11 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     }
     if (formations[0].kind === 'photo') showPhoto(shown)
 
-    if (view) updateLabels(view, stage!, faces > 0.9)
-    if (tap && view && faces > 0.9) cursor = tapped(view, tap.x, tap.y)
+    if (scene) drawMonths(scene, stage!, faces > 0.9)
+    if (tap && scene && faces > 0.9) cursor = tapped(scene, tap.x, tap.y)
     tap = null
-    if (view && faces > 0.9 && (pointer.active || cursor >= 0)) {
-      const hit = pick(view)
+    if (scene && faces > 0.9 && (pointer.active || cursor >= 0)) {
+      const hit = pick(scene)
       selected = hit.best
       report(hit.best?.day ?? null, hit.x - stage!.left, hit.y - stage!.top)
     } else {
@@ -520,88 +436,29 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     }
     // the year is for reading days, and the dots behind the photo stay there
     const pushes = pointer.active && !(from === to && (fa.kind === 'relief' || fa.kind === 'photo'))
-
-    swarm.clear()
-    const radius = small ? 70 : 110
-    const damping = Math.pow(0.86, step)
-    let away = 0
-    for (let i = 0; i < N; i++) {
-      place(A, fa, i, sa, time, view)
-      let { x, y, z, r, g, b, a, s } = A
-      if (from !== to) {
-        place(B, fb, i, sb, time, view)
-        const local = smooth(clamp((t - delay[i] * 0.4) / 0.6))
-        const arc = sine(local * Math.PI)
-        const swirl = arc * (30 + delay[i] * 120)
-        x += (B.x - x) * local + cosine(phase[i] + local * 3) * swirl
-        y += (B.y - y) * local + sine(phase[i] + local * 3) * swirl
-        z = local > 0.98 ? B.z : local < 0.02 ? z : 0
-        r += (B.r - r) * local
-        g += (B.g - g) * local
-        b += (B.b - b) * local
-        a += (B.a - a) * local
-        s += (B.s - s) * local
-        // thinner while crossing the text
-        a *= 1 - arc * 0.5
-      }
-
-      if (flight) {
-        const local = smooth(clamp((flight.p - delay[i] * 0.4) / 0.6))
-        if (local < 1) {
-          const arc = sine(local * Math.PI)
-          const swirl = arc * (30 + delay[i] * 120)
-          x = held.x[i] + (x - held.x[i]) * local + cosine(phase[i] + local * 3) * swirl
-          y = held.y[i] + (y - held.y[i]) * local + sine(phase[i] + local * 3) * swirl
-          z = 0
-          r = held.r[i] + (r - held.r[i]) * local
-          g = held.g[i] + (g - held.g[i]) * local
-          b = held.b[i] + (b - held.b[i]) * local
-          a = (held.a[i] + (a - held.a[i]) * local) * (1 - arc * 0.4)
-          s = held.s[i] + (s - held.s[i]) * local
-        }
-      }
-      drawn.x[i] = x
-      drawn.y[i] = y
-      drawn.r[i] = r
-      drawn.g[i] = g
-      drawn.b[i] = b
-      drawn.a[i] = a
-      drawn.s[i] = s
-
-      // the pointer pushes dots aside; a spring brings them home
-      if (pushes) {
-        const dx = x + offX[i] - pointer.x
-        const dy = y + offY[i] - pointer.y
-        const d2 = dx * dx + dy * dy
-        if (d2 < radius * radius && d2 > 0.01) {
-          const d = Math.sqrt(d2)
-          // the icon being looked at gives way less, so it stays itself
-          const soft = hoverTool >= 0 && fa.kind === 'tools' && from === to && fa.group[i] === hoverTool ? 0.3 : 1
-          const push = (1 - d / radius) ** 2 * 3.2 * step * soft
-          velX[i] += (dx / d) * push
-          velY[i] += (dy / d) * push
-        }
-      }
-      if (pushes || stirred) {
-        velX[i] = (velX[i] - offX[i] * 0.045 * step) * damping
-        velY[i] = (velY[i] - offY[i] * 0.045 * step) * damping
-        offX[i] += velX[i] * step
-        offY[i] += velY[i] * step
-        x += offX[i]
-        y += offY[i]
-        away = Math.max(away, Math.abs(offX[i]), Math.abs(offY[i]), Math.abs(velX[i]), Math.abs(velY[i]))
-      }
-
-      if (y < -20 || y > height + 20) continue
-      if (spectrum) [r, g, b] = SPECTRUM[Math.floor(wrap((x + y) / 90 - time * 3, SPECTRUM.length))]
-      swarm.push(x, y, z, s, r, g, b, a)
-    }
-
-    stirred = away > 0.05
+    if (pushes) stirred = time + REST
 
     renderer!.clear()
-    if (view && faces > 0) renderer!.drawColumns(view, state.relief, year!.weeks, faces, selected ? selected.index : -1)
-    renderer!.drawDots(swarm, !!view)
+    if (scene && faces > 0) renderer!.drawColumns(scene, faces, selected ? selected.index : -1)
+    renderer!.drawDots(
+      {
+        from: { shape: from, kind: fa.kind, scroll: near(fa) },
+        to: { shape: to, kind: fb.kind, scroll: near(fb) },
+        morph: t,
+        flight: flight ? flight.p : -1,
+        time,
+        scan: wrap(time * 260, width * 2.4),
+        glow: toolGlow,
+        hovered: from === to && fa.kind === 'tools' ? hoverTool : -1,
+        spectrum,
+        pointer: { x: pointer.x, y: pointer.y, radius: time < stirred ? (small ? 70 : 110) : 0, pushes },
+        step,
+        damping: Math.pow(0.86, step),
+      },
+      scene,
+    )
+    if (!drawn) onDraw()
+    drawn = true
   }
 
   // input
@@ -643,18 +500,24 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
 
   // rebuild when the layout changes; a phone toolbar changes neither the canvas nor the document
   let timer = 0
+  const measure = () => `${canvas.clientWidth} ${canvas.clientHeight} ${document.body.scrollHeight}`
   let size = ''
   const observer = new ResizeObserver(() => {
-    const next = `${canvas.clientWidth} ${canvas.clientHeight} ${document.body.scrollHeight}`
+    const next = measure()
     if (next === size) return
     size = next
     clearTimeout(timer)
-    timer = window.setTimeout(build, 120)
+    timer = window.setTimeout(() => {
+      samples.clear()
+      build()
+    }, 120)
   })
 
   gsap.ticker.add(frame)
   build().then(() => {
     if (dead) return
+    // observing reports the size just built for
+    size = measure()
     observer.observe(document.body)
     observer.observe(canvas)
   })
@@ -667,8 +530,7 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     },
     setDays(days: (Day | null)[]) {
       year = days.length ? buildColumns(days) : null
-      if (year) heights = new Float32Array(year.columns.length)
-      grain = year?.columns.map((c) => (c.day.count ? mix(LEVELS[c.day.level], WHITE, 0.45) : GREY)) ?? []
+      monthNames = findMonths(days)
       selected = null
       cursor = -1
       return build()
@@ -679,6 +541,7 @@ export function createSky(canvas: HTMLCanvasElement, root: HTMLElement, onPick: 
     },
     destroy() {
       dead = true
+      report(null, 0, 0)
       off.abort()
       observer.disconnect()
       clearTimeout(timer)

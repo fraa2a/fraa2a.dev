@@ -73,7 +73,7 @@ function animate(root: HTMLElement, canvas: HTMLCanvasElement, hooks: Hooks) {
   root.addEventListener('click', follow)
 
   // section titles rise out of their line, once
-  root.querySelectorAll<HTMLElement>('.title').forEach((title) => {
+  const raiseTitle = (title: HTMLElement) =>
     gsap.from(title.querySelectorAll('.gl'), {
       yPercent: 110,
       duration: 0.9,
@@ -81,7 +81,7 @@ function animate(root: HTMLElement, canvas: HTMLCanvasElement, hooks: Hooks) {
       stagger: 0.035,
       scrollTrigger: { trigger: title, start: 'top 90%', once: true },
     })
-  })
+  root.querySelectorAll<HTMLElement>('.title:not([data-slot])').forEach(raiseTitle)
 
   // Only text that holds no particle slot moves, so the sky measures final positions.
   const hidden = gsap.utils.toArray<HTMLElement>('[data-reveal]', root)
@@ -92,35 +92,66 @@ function animate(root: HTMLElement, canvas: HTMLCanvasElement, hooks: Hooks) {
     onEnter: (batch) => gsap.to(batch, { opacity: 1, y: 0, duration: 0.8, ease: 'power3.out', stagger: 0.07, clearProps: 'transform' }),
   })
 
-  // the class changes the layout, so it must be set before the sky measures it
-  html.classList.add('sky')
-  let sky = createSky(canvas, root, hooks.onPick)
-  function dropSky() {
-    hooks.onSky(null)
-    sky?.destroy()
-    sky = null
-    html.classList.remove('sky')
-  }
-  if (sky) {
+  let sky: Sky | null = null
+  let rise: gsap.core.Tween | null = null
+  let landed = false
+  function raiseSky() {
+    // the class changes the layout, so it must be set before the sky measures it
+    html.classList.add('sky')
+    sky = createSky(canvas, root, {
+      onPick: hooks.onPick,
+      onDraw: () => html.classList.add('dots'),
+      onFail: () => loseSky(),
+    })
+    if (!sky) {
+      html.classList.remove('sky')
+      return
+    }
     // the landscape rises with the scroll
-    gsap.to(sky.state, {
+    rise = gsap.to(sky.state, {
       relief: 1,
       ease: 'none',
       scrollTrigger: { trigger: '[data-slot="relief-section"]', start: 'top top', end: 'bottom bottom', scrub: 0.6 },
     })
-    canvas.addEventListener(
-      'webglcontextlost',
-      () => {
-        dropSky()
-        ScrollTrigger.refresh()
-      },
-      { once: true },
-    )
+    if (landed) sky.start()
     hooks.onSky(sky)
-  } else html.classList.remove('sky')
+  }
+  function dropSky() {
+    hooks.onSky(null)
+    rise?.scrollTrigger?.kill()
+    rise?.kill()
+    sky?.destroy()
+    sky = null
+    html.classList.remove('sky', 'dots')
+  }
+  // the year is much shorter in the plain page: stay at the same point of the section being read
+  function keepPlace(change: () => void) {
+    const line = window.innerHeight / 2
+    const section = [...root.querySelectorAll('section')].findLast((el) => el.getBoundingClientRect().top <= line)
+    const before = section?.getBoundingClientRect()
+    change()
+    ScrollTrigger.refresh()
+    if (!section || !before) return
+    const after = section.getBoundingClientRect()
+    const read = (line - before.top) / before.height
+    lenis.scrollTo(window.scrollY + after.top + read * after.height - line, { immediate: true, force: true })
+  }
+  // the plain page takes over until the browser gives the context back
+  function loseSky(event?: Event) {
+    event?.preventDefault()
+    if (!sky) return
+    keepPlace(dropSky)
+  }
+  const regainSky = () => keepPlace(raiseSky)
+  raiseSky()
+  // the sky writes these titles in dots
+  if (!sky) root.querySelectorAll<HTMLElement>('.title[data-slot]').forEach(raiseTitle)
+  canvas.addEventListener('webglcontextlost', loseSky)
+  canvas.addEventListener('webglcontextrestored', regainSky)
 
   // particles wait for the page: at once, or when the intro lands
   const land = () => {
+    landed = true
     sky?.start()
     hooks.onLand()
   }
@@ -131,6 +162,8 @@ function animate(root: HTMLElement, canvas: HTMLCanvasElement, hooks: Hooks) {
   return () => {
     dropIntro?.()
     root.removeEventListener('click', follow)
+    canvas.removeEventListener('webglcontextlost', loseSky)
+    canvas.removeEventListener('webglcontextrestored', regainSky)
     dropSky()
     gsap.ticker.remove(raf)
     lenis.destroy()

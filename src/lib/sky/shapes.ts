@@ -118,28 +118,21 @@ export function sampleText(text: string, el: HTMLElement, max: number, minStep: 
 
 const images = new Map<string, Promise<HTMLImageElement>>()
 
-function load(key: string, source: () => Promise<string>) {
-  let image = images.get(key)
-  if (!image) {
-    image = source().then((src) => {
-      const img = new Image()
-      img.src = src
-      return img.decode().then(() => img)
-    })
-    images.set(key, image)
-  }
-  return image
+async function createIcon(url: string) {
+  const svg = await (await fetch(url)).text()
+  // Firefox draws nothing for an SVG without intrinsic size, so give it one.
+  const sized = svg.replace(/<svg\b([^>]*)>/, (_, attrs: string) => `<svg${attrs.replace(/\s(width|height)="[^"]*"/g, '')} width="256" height="256">`)
+  const img = new Image()
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sized)
+  await img.decode()
+  return img
 }
 
-export const loadPhoto = (url: string) => load(url, async () => url)
-
-// Firefox draws nothing for an SVG without intrinsic size, so give it one.
-export const loadIcon = (url: string) =>
-  load(url, async () => {
-    const svg = await (await fetch(url)).text()
-    const sized = svg.replace(/<svg\b([^>]*)>/, (_, attrs: string) => `<svg${attrs.replace(/\s(width|height)="[^"]*"/g, '')} width="256" height="256">`)
-    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sized)
-  })
+export function loadIcon(url: string) {
+  const image = images.get(url) ?? createIcon(url)
+  images.set(url, image)
+  return image
+}
 
 // The icon drawn `size` wide, centred on the element it replaces.
 export function sampleIcon(img: HTMLImageElement, box: { width: number; height: number }, size: number, max: number, minStep: number): Sample {

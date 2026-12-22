@@ -4,19 +4,6 @@ import type Lenis from 'lenis'
 
 const FLIGHT = 1.2
 
-export function shouldPlayIntro() {
-  const [entry] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
-  const play =
-    !sessionStorage.getItem('intro') &&
-    !location.hash &&
-    !window.scrollY &&
-    entry?.type !== 'back_forward' &&
-    !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  // once per session: a skipped intro counts too
-  if (!play) sessionStorage.setItem('intro', '1')
-  return play
-}
-
 /** Returns the function that drops the intro at once. `land` runs when the page takes over. */
 export function startIntro(screen: HTMLElement, root: HTMLElement, lenis: Lenis, land: () => void) {
   const one = (from: ParentNode, selector: string) => from.querySelector<HTMLElement>(selector)!
@@ -35,24 +22,7 @@ export function startIntro(screen: HTMLElement, root: HTMLElement, lenis: Lenis,
   lenis.stop()
   // far enough to leave the 44px tall link, not only the line
   gsap.set(links, { yPercent: 230 })
-  const letters = all(screen, '.mega .gl')
   const extras = all(screen, '.intro-foot > *')
-  gsap.set([...letters, ...extras], { opacity: 0 })
-
-  let entrance: gsap.core.Timeline | null = null
-  function enter() {
-    if (entrance || dropped) return
-    entrance = gsap
-      .timeline()
-      .fromTo(
-        letters,
-        { yPercent: 45, scaleY: 2.1, opacity: 0, transformOrigin: '50% 100%' },
-        { yPercent: 0, scaleY: 1, opacity: 1, duration: 1.1, ease: 'expo.out', stagger: 0.08 },
-      )
-      .fromTo(extras, { y: 18 }, { y: 0, opacity: 1, duration: 0.8, ease: 'power3.out', stagger: 0.1 }, 0.5)
-  }
-  // the giant name must not flash in the fallback font
-  Promise.race([document.fonts.load('700 100px "JetBrains Mono"'), new Promise((done) => setTimeout(done, 700))]).then(enter, enter)
 
   function release() {
     input.abort()
@@ -64,7 +34,7 @@ export function startIntro(screen: HTMLElement, root: HTMLElement, lenis: Lenis,
   function drop() {
     if (dropped) return
     dropped = true
-    entrance?.kill()
+    sessionStorage.setItem('intro', '1')
     flight?.kill()
     gsap.set([main, footer, ...links], { clearProps: 'all' })
     document.documentElement.classList.remove('intro')
@@ -83,8 +53,7 @@ export function startIntro(screen: HTMLElement, root: HTMLElement, lenis: Lenis,
   function play() {
     if (flight || dropped) return
     sessionStorage.setItem('intro', '1')
-    enter()
-    entrance!.progress(1)
+    // ends the entrance, which is CSS
     screen.classList.add('playing')
 
     const slots = all(root, '.brand .slot')
@@ -158,6 +127,8 @@ export function startIntro(screen: HTMLElement, root: HTMLElement, lenis: Lenis,
   )
   // the scrollbar, find-in-page or assistive tech moved the page: get out of the way
   window.addEventListener('scroll', () => !landed && window.scrollY > 2 && (drop(), release()), { signal: input.signal, passive: true })
+
+  if (document.documentElement.dataset.gesture) play()
 
   return () => {
     drop()

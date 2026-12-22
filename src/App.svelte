@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import avatar from './assets/avatar.avif'
   import { ScrollTrigger } from 'gsap/ScrollTrigger'
   import { profile, tools, projects, sites } from './lib/data.ts'
   import Contributions from './lib/Contributions.svelte'
   import Backdrop from './lib/Backdrop.svelte'
   import Split from './lib/Split.svelte'
   import type { Day } from './lib/days.ts'
-  import { shouldPlayIntro } from './lib/intro.ts'
   import { startMotion } from './lib/motion.ts'
   import type { Pick, Sky } from './lib/sky/sky.ts'
 
@@ -14,11 +14,10 @@
   let pick: Pick = $state(null)
   let root: HTMLElement
   let live: HTMLCanvasElement
-  let screen: HTMLElement | undefined = $state()
   const sections = ['about', 'tools', 'contributions', 'projects', 'web']
-  // decided before the first render, so the page never flashes behind the intro
-  let intro = $state(shouldPlayIntro())
-  document.documentElement.classList.toggle('intro', intro)
+  // index.html holds the opening screen and has already decided whether it plays
+  const screen = document.querySelector<HTMLElement>('.intro-screen')
+  if (!document.documentElement.classList.contains('intro')) screen?.remove()
   let sky: Sky | null = null
   let days: (Day | null)[] = []
 
@@ -45,8 +44,8 @@
     ]
     let position = 0
     const stopMotion = startMotion(root, live, {
-      screen: screen ?? null,
-      onLand: () => (intro = false),
+      screen,
+      onLand: () => screen?.remove(),
       onPick: (next) => (pick = next),
       onSky: (next) => {
         sky = next
@@ -106,7 +105,10 @@
 
     <section class="about" id="about" tabindex="-1" aria-label="About">
       <div class="side">
-        <img class="avatar" data-slot="avatar" src="/avatar.jpg" alt="Portrait of {profile.name}" width="300" height="300" />
+        <picture>
+          <source srcset={avatar} type="image/avif" />
+          <img class="avatar" data-slot="avatar" src="/avatar.jpg" alt="Portrait of {profile.name}" width="300" height="300" />
+        </picture>
         <ul class="info">
           <li><span class="ico ico-github" aria-hidden="true"></span><a href={profile.github} target="_blank" rel="noreferrer">@{profile.handle}</a></li>
           <li><span class="ico ico-location" aria-hidden="true"></span>{profile.location}</li>
@@ -187,21 +189,6 @@
     <a href={profile.github} target="_blank" rel="noreferrer">github.com/{profile.handle}</a>
   </footer>
 </div>
-
-{#if intro}
-  <div class="intro-screen" bind:this={screen}>
-    <div class="mega" aria-hidden="true">
-      <span class="letters">
-        {#each [...profile.name] as char}<span class="ch"><span class="gl">{char}</span></span>{/each}<span class="ch ch-caret"><span class="gl"></span></span>
-      </span>
-    </div>
-    <div class="intro-foot">
-      <p>@{profile.handle}</p>
-      <p>{profile.location}</p>
-      <button class="cue" type="button">scroll</button>
-    </div>
-  </div>
-{/if}
 
 {#if overcharged}
   <div class="overcharge-toast" role="status" aria-live="polite">

@@ -12,16 +12,39 @@
       content="Francesco (fraa), software developer from Italy. Cross-platform desktop apps, terminal tools and websites, built with Rust and modern web technologies."
     />
     <meta name="theme-color" content="#0a0a0a" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@100..800&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="preload" href="/src/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/src/style.css" />
+    <script>
+      // The intro plays once per session, and never over a deep link or a page being restored.
+      // Decided before the first paint, so neither the intro nor the page behind it flashes.
+      {
+        const root = document.documentElement
+        const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+        // the year is taller with the particles: a restored scroll needs that height from the start
+        if (!still) root.classList.add('sky')
+        const [visit] = performance.getEntriesByType('navigation')
+        const skip =
+          sessionStorage.getItem('intro') ||
+          location.hash ||
+          visit?.type === 'back_forward' ||
+          still
+        if (skip) sessionStorage.setItem('intro', '1')
+        else {
+          root.classList.add('intro')
+          // startIntro answers a gesture made before the page's script is there
+          const note = ({ type, key }) => {
+            if (!['Shift', 'Control', 'Alt', 'Meta'].includes(key)) root.dataset.gesture = type
+          }
+          for (const type of ['wheel', 'touchstart', 'click', 'keydown']) addEventListener(type, note, { once: true, passive: true })
+        }
+      }
+    </script>
     <title>fraa - agent engineer</title>
   </head>
   <body>
     <div id="app"></div>
+    <!--intro-->
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

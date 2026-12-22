@@ -7,6 +7,12 @@ export const dayFmt = new Intl.DateTimeFormat('en', { month: 'short', day: 'nume
 export const describeDay = (day: Day) =>
   `${day.count || 'No'} contribution${day.count === 1 ? '' : 's'} · ${dayFmt.format(parseDay(day.date))}`
 
+const monthFmt = new Intl.DateTimeFormat('en', { month: 'short' })
+
+/** The months, each with the week its first day falls in. */
+export const findMonths = (days: (Day | null)[]) =>
+  days.flatMap((day, i) => (day?.date.endsWith('-01') ? [{ label: monthFmt.format(parseDay(day.date)), week: Math.floor(i / 7) }] : []))
+
 export function summarize(days: (Day | null)[]) {
   let active = 0
   let streak = 0

@@ -1,3 +1,51 @@
+@font-face {
+  font-family: 'Geist';
+  font-weight: 400;
+  font-display: swap;
+  src: url('./assets/fonts/geist-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Geist';
+  font-weight: 400;
+  font-display: swap;
+  src: url('./assets/fonts/geist-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('./assets/fonts/jetbrains-mono-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('./assets/fonts/jetbrains-mono-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* system fonts at the same width, so nothing moves when the real ones arrive */
+@font-face {
+  font-family: 'Geist Fallback';
+  src: local('Arial'), local('Helvetica');
+  size-adjust: 103.2%;
+  ascent-override: 97.9%;
+  descent-override: 29%;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono Fallback';
+  src: local('Menlo'), local('Courier New'), local('Droid Sans Mono');
+  ascent-override: 102%;
+  descent-override: 30%;
+}
+
 :root {
   color-scheme: dark;
   font-synthesis: none;
@@ -11,8 +59,8 @@
   --muted: #8c8c8c;
   --rule: #232323;
   --accent: #a3b4ff;
-  --body: 'Geist', system-ui, sans-serif;
-  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --body: 'Geist', 'Geist Fallback', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', 'JetBrains Mono Fallback', ui-monospace, monospace;
   --edge: max(24px, calc((100vw - 1120px) / 2));
   --bar: 64px;
 }
@@ -83,6 +131,11 @@ button:focus-visible {
   height: 100vh;
   height: 100lvh;
   pointer-events: none;
+}
+
+/* WebKit keeps showing the last frame of a lost context */
+html:not(.sky) .sky-canvas {
+  visibility: hidden;
 }
 
 .backdrop {
@@ -210,6 +263,15 @@ html.intro .indicator {
   transition: none;
 }
 
+html:not(.intro) .intro-screen {
+  display: none;
+}
+
+/* WebKit restores the scroll at the first layout, before the script fills the page */
+html:not(.intro) #app:empty {
+  height: 2000vh;
+}
+
 .intro-screen {
   position: fixed;
   z-index: 5;
@@ -224,7 +286,7 @@ html.intro .indicator {
   height: 100%;
   align-items: center;
   justify-content: center;
-  font-family: var(--mono);
+  font-family: 'Intro', var(--mono);
   font-size: var(--mega);
   font-weight: 700;
   line-height: 1;
@@ -242,15 +304,47 @@ html.intro .indicator {
   margin: 0 0 0.14em 0.04em;
 }
 
-.ch-caret .gl {
+/* the letters rise and settle; the curves are GSAP's expo.out and power3.out */
+.intro-screen {
+  --expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --power: cubic-bezier(0.165, 0.84, 0.44, 1);
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  .intro-screen {
+    --expo: linear(0, 0.1586, 0.2915, 0.403, 0.4969, 0.576, 0.6429, 0.6995, 0.7476, 0.7883, 0.8229, 0.8523, 0.8772, 0.8983, 0.9162, 0.9312, 0.9438, 0.9544, 0.9632, 0.9705, 0.9766, 0.9815, 0.9855, 0.9887, 0.9913, 0.9933, 0.9949, 0.9962, 0.9971, 0.9979, 0.9984, 0.9989, 0.9992, 0.9994, 0.9996, 0.9997, 0.9998, 0.9999, 0.9999, 1, 1);
+    --power: linear(0, 0.1565, 0.2939, 0.4138, 0.5177, 0.6072, 0.6836, 0.7483, 0.8025, 0.8474, 0.8842, 0.9139, 0.9375, 0.9559, 0.9699, 0.9802, 0.9877, 0.9928, 0.9961, 0.9981, 0.9992, 0.9998, 1, 1, 1);
+  }
+}
+
+.mega .gl {
+  transform-origin: 50% 100%;
+  animation: letter-in 1.1s var(--expo) calc(var(--i) * 80ms) backwards;
+}
+
+.mega .ch-caret .gl {
   width: 100%;
   height: 100%;
   background: var(--accent);
-  animation: caret 1.1s steps(1) infinite;
+  animation:
+    letter-in 1.1s var(--expo) calc(var(--i) * 80ms) backwards,
+    caret 1.1s steps(1) infinite;
 }
 
-.playing .ch-caret .gl {
+.intro-foot > * {
+  animation: foot-in 0.8s var(--power) calc(0.5s + var(--i) * 100ms) backwards;
+}
+
+.playing :is(.mega .gl, .intro-foot > *) {
   animation: none;
+}
+
+@keyframes letter-in {
+  from { opacity: 0; transform: translateY(45%) scaleY(2.1); }
+}
+
+@keyframes foot-in {
+  from { opacity: 0; transform: translateY(18px); }
 }
 
 @keyframes caret {
@@ -266,7 +360,7 @@ html.intro .indicator {
   align-items: center;
   gap: 28px;
   color: var(--muted);
-  font-family: var(--mono);
+  font-family: 'Intro', var(--mono);
   font-size: 14px;
 }
 
@@ -325,6 +419,10 @@ html.intro .indicator {
 
 .side {
   align-self: start;
+}
+
+.side picture {
+  display: contents;
 }
 
 .avatar {
@@ -637,7 +735,6 @@ html.sky .stage {
   display: block;
   flex: 1;
   min-height: 0;
-  /* month labels keep their last position while off stage */
   overflow-x: clip;
   /* wider than the text column: the landscape wants the room */
   width: min(100vw - 24px, 1360px);
@@ -658,10 +755,8 @@ html.sky .year-foot {
   margin-top: 0;
 }
 
-.month {
+.months {
   position: absolute;
-  top: 0;
-  left: 0;
   color: var(--muted);
   font-family: var(--mono);
   font-size: 12px;
@@ -715,14 +810,14 @@ html.sky .year-foot {
   mask: var(--icon) center / contain no-repeat;
 }
 
-/* the engine draws these in dots: the box stays for layout and screen readers */
-html.sky .tool-ico,
-html.sky [data-slot='mark'] {
+/* once the engine draws these in dots, the box stays for layout and screen readers */
+html.dots .tool-ico,
+html.dots [data-slot='mark'] {
   opacity: 0;
 }
 
 /* only the letters: the rule under a title stays */
-html.sky [data-slot='title'] .gl {
+html.dots [data-slot='title'] .gl {
   visibility: hidden;
 }
 

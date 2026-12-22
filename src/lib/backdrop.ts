@@ -1,5 +1,6 @@
 // Paints the word backdrop: on the GPU, or as one still frame on a 2D canvas without WebGL2.
 // Lengths are CSS pixels; the canvas holds `ratio` device pixels for each.
+import { createProgram, isCompiled, type Program } from './program.ts'
 
 export type Layout = { width: number; height: number; ratio: number; cellW: number; cellH: number; size: number }
 /** `light` fades the pointer's light in and out where it is. */
@@ -139,19 +140,6 @@ void main() {
   color = ink * texture(glyphs, uv).r;
 }`
 
-function link(gl: WebGL2RenderingContext, vertex: string) {
-  const program = gl.createProgram()
-  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
-    const shader = gl.createShader(type)!
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    gl.attachShader(program, shader)
-  }
-  gl.linkProgram(program)
-  const at = (name: string) => gl.getUniformLocation(program, name)
-  return { program, at }
-}
-
 function texture(gl: WebGL2RenderingContext, filter: number) {
   const made = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, made)
@@ -169,17 +157,15 @@ function upload(gl: WebGL2RenderingContext, target: WebGLTexture, image: HTMLCan
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, image)
 }
 
-/** Null without WebGL2. `restored` runs after a lost context is rebuilt, so the caller can draw again. */
-export function createGpuPainter(canvas: HTMLCanvasElement, line: string, names: string[], restored: () => void): Painter | null {
+/** Null without WebGL2. Nothing is drawn before `onReady`, which runs again after a lost context comes back. */
+export function createGpuPainter(canvas: HTMLCanvasElement, line: string, names: string[], onReady: () => void): Painter | null {
   const gl = canvas.getContext('webgl2', { antialias: false, depth: false, stencil: false })
   if (!gl) return null
   const chars = [...new Set(line)].filter((char) => char !== ' ')
   const codes = Uint8Array.from(line, (char) => (char === ' ' ? 255 : chars.indexOf(char)))
   let layout: Layout | null = null
 
-  function build() {
-    const lines = link(gl!, LINES_VERTEX)
-    const giant = link(gl!, GIANT_VERTEX)
+  function build(lines: Program, giant: Program) {
     const atlas = texture(gl!, gl!.LINEAR)
     const lanes = Array.from({ length: LANES }, () => ({ image: texture(gl!, gl!.LINEAR), word: '', width: 0, height: 0 }))
     // the line of text, one glyph column per character; it stays on unit 1
@@ -190,35 +176,54 @@ export function createGpuPainter(canvas: HTMLCanvasElement, line: string, names:
     gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.R8UI, codes.length, 1, 0, gl!.RED_INTEGER, gl!.UNSIGNED_BYTE, codes)
     gl!.activeTexture(gl!.TEXTURE0)
     gl!.useProgram(lines.program)
-    gl!.uniform1i(lines.at('line'), 1)
-    gl!.uniform3f(lines.at('white'), ...rgb(WHITE))
-    gl!.uniform3f(lines.at('accent'), ...rgb(ACCENT))
+    gl!.uniform1i(lines.uniform('line'), 1)
+    gl!.uniform3f(lines.uniform('white'), ...rgb(WHITE))
+    gl!.uniform3f(lines.uniform('accent'), ...rgb(ACCENT))
     gl!.enable(gl!.BLEND)
     gl!.blendFunc(gl!.ONE, gl!.ONE_MINUS_SRC_ALPHA)
     const u = {
-      view: lines.at('view'),
-      lens: lines.at('lens'),
-      time: lines.at('time'),
-      lift: lines.at('lift'),
-      light: lines.at('light'),
-      cols: lines.at('cols'),
-      firstRow: lines.at('firstRow'),
-      cell: lines.at('cell'),
-      slot: lines.at('slot'),
-      giantView: giant.at('view'),
-      rect: giant.at('rect'),
-      color: giant.at('color'),
+      view: lines.uniform('view'),
+      lens: lines.uniform('lens'),
+      time: lines.uniform('time'),
+      lift: lines.uniform('lift'),
+      light: lines.uniform('light'),
+      cols: lines.uniform('cols'),
+      firstRow: lines.uniform('firstRow'),
+      cell: lines.uniform('cell'),
+      slot: lines.uniform('slot'),
+      giantView: giant.uniform('view'),
+      rect: giant.uniform('rect'),
+      color: giant.uniform('color'),
     }
     return { lines: lines.program, giant: giant.program, atlas, lanes, u, max: gl!.getParameter(gl!.MAX_TEXTURE_SIZE) as number }
   }
 
-  let gpu = build()
+  let gpu: ReturnType<typeof build> | null = null
+  let waiting = 0
+  function prepare() {
+    gpu = null
+    const lines = createProgram(gl!, LINES_VERTEX, FRAGMENT)
+    const giant = createProgram(gl!, GIANT_VERTEX, FRAGMENT)
+    const check = () => {
+      if (!isCompiled(gl!, lines) || !isCompiled(gl!, giant)) {
+        waiting = requestAnimationFrame(check)
+        return
+      }
+      gpu = build(lines, giant)
+      if (layout) resize(layout)
+      onReady()
+    }
+    cancelAnimationFrame(waiting)
+    waiting = requestAnimationFrame(check)
+  }
+  prepare()
 
   function resize(next: Layout) {
     layout = next
     const { width, height, ratio, cellW, cellH } = next
     canvas.width = Math.round(width * ratio)
     canvas.height = Math.round(height * ratio)
+    if (!gpu) return
     gl!.viewport(0, 0, canvas.width, canvas.height)
     const image = drawAtlas(chars, next)
     upload(gl!, gpu.atlas, image)
@@ -232,7 +237,7 @@ export function createGpuPainter(canvas: HTMLCanvasElement, line: string, names:
   }
 
   function draw(frame: Frame) {
-    if (!layout || gl!.isContextLost()) return
+    if (!layout || !gpu || gl!.isContextLost()) return
     const { width, height, cellW, cellH } = layout
     const size = giantSize(layout)
     const { u, lanes, max } = gpu
@@ -270,20 +275,16 @@ export function createGpuPainter(canvas: HTMLCanvasElement, line: string, names:
   }
 
   const lost = (event: Event) => event.preventDefault()
-  function rebuild() {
-    gpu = build()
-    if (layout) resize(layout)
-    restored()
-  }
   canvas.addEventListener('webglcontextlost', lost)
-  canvas.addEventListener('webglcontextrestored', rebuild)
+  canvas.addEventListener('webglcontextrestored', prepare)
 
   return {
     resize,
     draw,
     destroy() {
       canvas.removeEventListener('webglcontextlost', lost)
-      canvas.removeEventListener('webglcontextrestored', rebuild)
+      canvas.removeEventListener('webglcontextrestored', prepare)
+      cancelAnimationFrame(waiting)
     },
   }
 }

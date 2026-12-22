@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { describeDay, parseDay, summarize, type Day } from './days.ts'
+  import { describeDay, findMonths, parseDay, summarize, type Day } from './days.ts'
   import type { Pick } from './sky/sky.ts'
   import Split from './Split.svelte'
 
@@ -26,14 +26,7 @@
   let scroller: HTMLDivElement | undefined = $state()
   let cursor = -1
 
-  const monthFmt = new Intl.DateTimeFormat('en', { month: 'short' })
-
-  // a month label sits on the week column where that month starts
-  let months = $derived(
-    days.flatMap((d, i) =>
-      d?.date.endsWith('-01') ? [{ label: monthFmt.format(parseDay(d.date)), col: Math.floor(i / 7) + 1 }] : [],
-    ),
-  )
+  let months = $derived(findMonths(days))
   let stats = $derived(summarize(days))
   let count = $derived(days.filter(Boolean).length)
 
@@ -118,9 +111,7 @@
         onkeydown={walk}
         onblur={leave}
       >
-        {#each months as m}
-          <span class="month" data-week={m.col - 1} aria-hidden="true">{m.label}</span>
-        {/each}
+        <canvas class="months" data-slot="months" aria-hidden="true"></canvas>
         {#if pick}
           <div class="contrib-tip" style="left: {pickX}px; top: {pick.y}px">{describeDay(pick.day)}</div>
         {/if}
@@ -131,7 +122,7 @@
         <div class="contrib-scroll" bind:this={scroller}>
           <div class="contrib-months" aria-hidden="true">
             {#each months as m}
-              <span style="grid-column: {m.col}">{m.label}</span>
+              <span style="grid-column: {m.week + 1}">{m.label}</span>
             {/each}
           </div>
           <!-- tooltip is a mouse extra; the totals are in the aria-label -->
